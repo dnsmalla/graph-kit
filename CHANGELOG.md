@@ -66,6 +66,10 @@ is also accepted by `release.yml`, but prefer the plain form. The tag must equal
 - README has a "Using graph-kit from another project" section.
 
 ### Fixed
+- **TypeScript and JavaScript symbols had no line.** `tsScanner` wrote `metadata.line` only for the
+  line-scanned languages (Swift, Kotlin, Python), so every function, class, method and interface from a
+  `.ts`/`.js` file was indexed at line 0 by a consumer that reads it. Each symbol now carries the 1-based
+  line its declaration starts on, as `L<n>` (the form the line and SCIP scanners write).
 - **TypeScript code scanner skipped `.mjs`/`.cjs`.** `tsScanner`'s discovery set
   omitted both extensions while its `language()` mapping already claimed them,
   so any ESM-only tree scanned to **0 nodes**. Import resolution

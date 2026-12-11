@@ -126,3 +126,19 @@ test("skips the same vendor/build dirs as the text walker (vendor, out, target, 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("every TS symbol carries the line it starts on", async () => {
+  const dir = repo({
+    "service.ts": "// header\nexport function helper() { return 1; }\n\nexport class Service {\n  run() {}\n}\nexport const arrow = () => 2;\n",
+  });
+  try {
+    const g = await scanCode(dir);
+    const line = (id: string) => g.nodes.find((n) => n.id === id)?.metadata?.line;
+    assert.equal(line("symbol:service.ts#helper"), "L2");
+    assert.equal(line("symbol:service.ts#Service"), "L4");
+    assert.equal(line("symbol:service.ts#Service.run"), "L5");
+    assert.equal(line("symbol:service.ts#arrow"), "L7");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

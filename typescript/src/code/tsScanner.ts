@@ -250,6 +250,13 @@ export function resolvePythonImport(fromFile: string, module: string, rootAbs: s
   return null;
 }
 
+/** `L<n>`: the 1-based line a declaration starts on (the same form the line and SCIP scanners write), so a reader
+ *  of the graph can open the symbol instead of the top of its file. */
+function lineOf(node: ts.Node): string {
+  const sf = node.getSourceFile();
+  return `L${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`;
+}
+
 function emitDeclaration(
   stmt: ts.Statement,
   fileId: string,
@@ -259,11 +266,11 @@ function emitDeclaration(
   addSymbolName: (name: string, id: string) => void,
   heritages: Heritage[],
 ): void {
-  const addSymbol = (name: string, kind: CGNodeKind, symbolKind: string): string => {
+  const addSymbol = (name: string, kind: CGNodeKind, symbolKind: string, at: ts.Node): string => {
     const id = `symbol:${rel}#${name}`;
     // A duplicate is skipped whole — no second node, no repeated name binding,
     // no repeated containment edge — mirroring the Swift builder's `continue`.
-    if (pushNode({ id, title: name, kind, metadata: { source_file: rel, path: rel, symbolKind } })) {
+    if (pushNode({ id, title: name, kind, metadata: { source_file: rel, path: rel, symbolKind, line: lineOf(at) } })) {
       addSymbolName(name, id);
       addEdge(fileId, id, "contains", "EXTRACTED");
     }
@@ -271,9 +278,9 @@ function emitDeclaration(
   };
 
   if (ts.isFunctionDeclaration(stmt) && stmt.name) {
-    addSymbol(stmt.name.text, "function", "function");
+    addSymbol(stmt.name.text, "function", "function", stmt);
   } else if (ts.isClassDeclaration(stmt) && stmt.name) {
-    const classId = addSymbol(stmt.name.text, "classType", "class");
+    const classId = addSymbol(stmt.name.text, "classType", "class", stmt);
     const h: Heritage = { symbolId: classId, extendsNames: [], implementsNames: [] };
     for (const clause of stmt.heritageClauses ?? []) {
       const names = clause.types.map((t) => (ts.isIdentifier(t.expression) ? t.expression.text : "")).filter(Boolean);
@@ -285,13 +292,13 @@ function emitDeclaration(
     for (const member of stmt.members) {
       if (ts.isMethodDeclaration(member) && member.name && ts.isIdentifier(member.name)) {
         const mId = `symbol:${rel}#${stmt.name.text}.${member.name.text}`;
-        if (pushNode({ id: mId, title: `${stmt.name.text}.${member.name.text}`, kind: "symbol", metadata: { source_file: rel, path: rel, symbolKind: "method" } })) {
+        if (pushNode({ id: mId, title: `${stmt.name.text}.${member.name.text}`, kind: "symbol", metadata: { source_file: rel, path: rel, symbolKind: "method", line: lineOf(member) } })) {
           addEdge(classId, mId, "contains", "EXTRACTED");
         }
       }
     }
   } else if (ts.isInterfaceDeclaration(stmt)) {
-    const ifaceId = addSymbol(stmt.name.text, "symbol", "interface");
+    const ifaceId = addSymbol(stmt.name.text, "symbol", "interface", stmt);
     const h: Heritage = { symbolId: ifaceId, extendsNames: [], implementsNames: [] };
     for (const clause of stmt.heritageClauses ?? []) {
       const names = clause.types.map((t) => (ts.isIdentifier(t.expression) ? t.expression.text : "")).filter(Boolean);
@@ -306,7 +313,7 @@ function emitDeclaration(
         decl.initializer &&
         (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer))
       ) {
-        addSymbol(decl.name.text, "function", "function");
+        addSymbol(decl.name.text, "function", "function", decl);
       }
     }
   }
