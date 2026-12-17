@@ -359,3 +359,30 @@ test("related-modules and type follow the same case rule", () => {
     },
   );
 });
+
+test("the doc walk does not follow symbolic links out of the vault", (t) => {
+  const outsideRoot = mkdtempSync(join(tmpdir(), "gk-mout-"));
+  const outsideFile = join(outsideRoot, "secret.md");
+  const outsideDir = join(outsideRoot, "folder");
+  mkdirSync(outsideDir);
+  try {
+    writeFileSync(outsideFile, "# Secret\n\nmarker_gk_leak_doc\n");
+    writeFileSync(join(outsideDir, "inner.md"), "# Inner\n\nmarker_gk_leak_dir_doc\n");
+    withTempVault({ "real.md": "# Real\n\nBody.\n" }, (dir) => {
+      try {
+        symlinkSync(outsideFile, join(dir, "notes.md"), "file");
+        symlinkSync(outsideDir, join(dir, "linkeddir"), "dir");
+      } catch (err) {
+        t.skip(`cannot create symbolic links here: ${(err as Error).message}`);
+        return;
+      }
+      const json = JSON.stringify(generateFromDir(dir));
+      assert.ok(json.includes("Body."), "the real doc is still read");
+      assert.ok(!json.includes("marker_gk_leak_doc"), "linked file text must not be read");
+      assert.ok(!json.includes("marker_gk_leak_dir_doc"), "linked folder must not be descended");
+      assert.ok(!json.includes(outsideFile), "outside file path must not appear");
+    });
+  } finally {
+    rmSync(outsideRoot, { recursive: true, force: true });
+  }
+});

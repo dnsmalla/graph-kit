@@ -5,7 +5,7 @@
 // Faithful port of the Swift `MemoryGenerator`. v1: no LLM, no embeddings.
 
 import { createHash } from "node:crypto";
-import { readFileSync, statSync, readdirSync, realpathSync } from "node:fs";
+import { readFileSync, statSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { EXCLUDED_DIRS } from "../exclusions.js";
 import { join, extname, basename, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -656,10 +656,12 @@ function collectDocs(root: string, maxFiles: number, maxFileBytes: number): stri
       const full = join(dir, name);
       let st;
       try {
-        st = statSync(full);
+        // Links are skipped: a link can point outside the repository, and a link back to a parent never ends.
+        st = lstatSync(full);
       } catch {
         continue;
       }
+      if (st.isSymbolicLink()) continue;
       if (st.isDirectory()) {
         walk(full);
       } else if (st.isFile() && SUPPORTED_EXTENSIONS.has(ext(full)) && st.size <= maxFileBytes) {

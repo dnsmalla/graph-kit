@@ -10,7 +10,7 @@
 // Structural extraction (files, imports, declarations, inheritance) is implemented.
 
 import ts from "typescript";
-import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, lstatSync, existsSync } from "node:fs";
 import { join, extname, relative, resolve, dirname } from "node:path";
 import type { CGData, CGEdge, CGNode, CGNodeKind } from "../models.js";
 import { EXCLUDED_DIRS } from "../exclusions.js";
@@ -405,10 +405,12 @@ function collectCodeFiles(
       const full = join(dir, name);
       let st;
       try {
-        st = statSync(full);
+        // Links are skipped: a link can point outside the repository, and a link back to a parent never ends.
+        st = lstatSync(full);
       } catch {
         continue;
       }
+      if (st.isSymbolicLink()) continue;
       if (st.isDirectory()) walk(full);
       else if (st.isFile() && (CODE_EXTS.has(extname(full)) || LINE_SCANNED_EXTS.has(extname(full).toLowerCase()))
                && st.size <= maxFileBytes && !name.endsWith(".d.ts")) {

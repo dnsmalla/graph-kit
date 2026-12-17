@@ -3,7 +3,7 @@
 // index: an agent can consult the graph to see which docs/code a skill relates to
 // (correct, low-token updates) instead of re-reading everything.
 
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { join, basename, dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { CGData, CGEdge, CGNode } from "../models.js";
@@ -28,10 +28,15 @@ function frontmatter(text: string): { name?: string; description?: string } {
 
 function listFiles(root: string, match: (name: string, full: string) => boolean, max = 1000): string[] {
   const out: string[] = [];
+  const visited = new Set<string>();
   const walk = (dir: string) => {
     if (out.length >= max) return;
     let entries: string[];
     try {
+      // A link back to a parent would never end, so each real folder is read once.
+      const real = realpathSync(dir);
+      if (visited.has(real)) return;
+      visited.add(real);
       entries = readdirSync(dir);
     } catch {
       return;
@@ -42,7 +47,13 @@ function listFiles(root: string, match: (name: string, full: string) => boolean,
       const full = join(dir, name);
       let st;
       try {
-        st = statSync(full);
+        st = lstatSync(full);
+        // An installed skill is often a link to its folder, so those are followed. A link to a file is not: it can
+        // name any file on the computer.
+        if (st.isSymbolicLink()) {
+          st = statSync(full);
+          if (!st.isDirectory()) continue;
+        }
       } catch {
         continue;
       }
