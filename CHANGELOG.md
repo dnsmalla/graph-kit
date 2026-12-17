@@ -66,6 +66,11 @@ is also accepted by `release.yml`, but prefer the plain form. The tag must equal
 - README has a "Using graph-kit from another project" section.
 
 ### Fixed
+- **The scanners stay inside the folder they scan** (TypeScript CLI). A symbolic link is no longer followed in a code or
+  doc scan, so a linked private file cannot end up in the memory text, and links back to a parent cannot make a scan
+  endless. The skills scan still follows a linked skill folder, once, but never a linked file.
+- **One Python line can no longer stall a scan**: a line with an open quote and many backslashes took exponential time.
+- **`./a.js` resolves to `a.ts`** (also `.jsx`, `.mjs`, `.cjs`), as NodeNext projects write it; those imports had no edge.
 - **TypeScript and JavaScript symbols had no line.** `tsScanner` wrote `metadata.line` only for the
   line-scanned languages (Swift, Kotlin, Python), so every function, class, method and interface from a
   `.ts`/`.js` file was indexed at line 0 by a consumer that reads it. Each symbol now carries the 1-based
