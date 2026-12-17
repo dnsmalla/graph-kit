@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { scanCode } from "../src/code/tsScanner.js";
@@ -138,6 +138,89 @@ test("every TS symbol carries the line it starts on", async () => {
     assert.equal(line("symbol:service.ts#Service"), "L4");
     assert.equal(line("symbol:service.ts#Service.run"), "L5");
     assert.equal(line("symbol:service.ts#arrow"), "L7");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("symbolic links to files and folders outside the repo are not followed", async (t) => {
+  const dir = repo({ "real.ts": "export function realOne() {}\n" });
+  const outsideFile = join(mkdtempSync(join(tmpdir(), "gk-out-")), "secret.ts");
+  const outsideDir = mkdtempSync(join(tmpdir(), "gk-outd-"));
+  try {
+    writeFileSync(outsideFile, "export function marker_gk_leak_file() {}\n");
+    writeFileSync(join(outsideDir, "inner.ts"), "export function marker_gk_leak_dir() {}\n");
+    try {
+      symlinkSync(outsideFile, join(dir, "linked.ts"), "file");
+      symlinkSync(outsideDir, join(dir, "linkeddir"), "dir");
+    } catch (err) {
+      t.skip(`cannot create symbolic links here: ${(err as Error).message}`);
+      return;
+    }
+    const json = JSON.stringify(await scanCode(dir));
+    assert.ok(!json.includes("marker_gk_leak_file"), "linked file content must not be read");
+    assert.ok(!json.includes("marker_gk_leak_dir"), "linked folder must not be descended");
+    assert.ok(!json.includes(outsideFile), "outside file path must not appear");
+    assert.ok(!json.includes(outsideDir), "outside folder path must not appear");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(join(outsideFile, ".."), { recursive: true, force: true });
+    rmSync(outsideDir, { recursive: true, force: true });
+  }
+});
+
+test("links that point back to the repo root do not loop", async (t) => {
+  const dir = repo({ "a.ts": "export function fa() {}\n", "b.ts": "export function fb() {}\n" });
+  try {
+    try {
+      symlinkSync(".", join(dir, "l1"), "dir");
+      symlinkSync(".", join(dir, "l2"), "dir");
+    } catch (err) {
+      t.skip(`cannot create symbolic links here: ${(err as Error).message}`);
+      return;
+    }
+    const g = await scanCode(dir);
+    const count = (id: string) => g.nodes.filter((n) => n.id === id).length;
+    assert.equal(count("file:a.ts"), 1);
+    assert.equal(count("file:b.ts"), 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an import written with a JavaScript ending resolves to the TypeScript source", async () => {
+  const dir = repo({
+    "a.ts": "import { b } from './b.js';\nimport { c } from './c.mjs';\nexport const x = b() + c();\n",
+    "b.ts": "export function b() { return 1; }\n",
+    "c.mts": "export function c() { return 2; }\n",
+  });
+  try {
+    const g = await scanCode(dir);
+    assert.ok(
+      g.edges.some((e) => e.fromId === "file:a.ts" && e.toId === "file:b.ts" && e.kind === "imports"),
+      "./b.js resolves to b.ts",
+    );
+    assert.ok(
+      g.edges.some((e) => e.fromId === "file:a.ts" && e.toId === "file:c.mts" && e.kind === "imports"),
+      "./c.mjs resolves to c.mts",
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("when d.js and d.ts both exist, the import picks the TypeScript source d.ts", async () => {
+  const dir = repo({
+    "a.ts": "import { d } from './d.js';\nexport const y = d();\n",
+    "d.ts": "export function d() { return 1; }\n",
+    "d.js": "export function d() { return 2; }\n",
+  });
+  try {
+    const g = await scanCode(dir);
+    const importsOf = (to: string) =>
+      g.edges.some((e) => e.fromId === "file:a.ts" && e.toId === to && e.kind === "imports");
+    assert.equal(importsOf("file:d.ts"), true, "the TypeScript source is chosen");
+    assert.equal(importsOf("file:d.js"), false, "the emitted d.js is not chosen");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

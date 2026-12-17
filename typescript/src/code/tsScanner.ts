@@ -24,6 +24,13 @@ const CODE_EXTS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts",
 // Dotted dirs (.git, .graphkit) are covered by the walk's startsWith(".") check.
 const SKIP_DIRS = EXCLUDED_DIRS;
 const RESOLVE_EXTS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"];
+// Emitted JavaScript ending → the TypeScript source endings it can come from, in priority order.
+const EMITTED_TO_SOURCE = new Map<string, string[]>([
+  [".js", [".ts", ".tsx"]],
+  [".jsx", [".tsx"]],
+  [".mjs", [".mts"]],
+  [".cjs", [".cts"]],
+]);
 
 interface Heritage {
   symbolId: string;
@@ -364,7 +371,12 @@ function collectCalls(
 function resolveImport(fromFile: string, spec: string, rootAbs: string): string | null {
   if (!spec.startsWith(".")) return null; // bare/package import — skip (intra-repo only)
   const base = resolve(dirname(fromFile), spec);
+  // NodeNext projects write the emitted name (./a.js) for a source file a.ts.
+  const emitted = extname(spec);
+  const stem = base.slice(0, base.length - emitted.length);
+  const sourceFirst = (EMITTED_TO_SOURCE.get(emitted) ?? []).map((e) => stem + e);
   const candidates = [
+    ...sourceFirst,
     base,
     ...RESOLVE_EXTS.map((e) => base + e),
     ...RESOLVE_EXTS.map((e) => join(base, "index" + e)),
