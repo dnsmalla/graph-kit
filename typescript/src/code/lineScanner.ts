@@ -196,7 +196,8 @@ const PY_KEYWORDS = new Set([
 
 /** A Python line with its string literals and trailing comment removed, so `"f(x)"` and `# g()` are not calls. */
 function pythonCode(line: string): string {
-  return line.replace(/(['"])(?:\\.|(?!\1).)*\1/g, '""').split("#")[0]!;
+  // A backslash is only ever an escape here: with two ways to consume it the match time doubled every two backslashes.
+  return line.replace(/(['"])(?:\\.|(?!\1)[^\\])*\1/g, '""').split("#")[0]!;
 }
 
 /**

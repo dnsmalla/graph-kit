@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { symbolFromLine, importFromLine, scanFileByLines, pythonCalls } from "../src/code/lineScanner.js";
 import { scanCode } from "../src/code/tsScanner.js";
 import { mergeCodeAndDoc } from "../src/build/graphMerger.js";
+import { performance } from "node:perf_hooks";
 
 function withTree(files: Record<string, string>, fn: (dir: string) => void | Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), "gk-line-"));
@@ -300,4 +301,24 @@ test("pythonCalls follows indentation: nested defs, class bodies and module leve
     { from: "outer", name: "a" }, { from: "inner", name: "b" }, { from: "outer", name: "c" },
     { from: "m", name: "e" }, { from: "m", name: "f" },
   ]);
+});
+
+test("python string stripping keeps ordinary lines and escaped quotes intact", () => {
+  const lines = [
+    "def g():",
+    '    f("a(b)", \'c\') # d()',
+    "def h():",
+    '    f("a\\"b(c)")',
+  ];
+  // Strings and the comment are removed, so only the real calls remain.
+  assert.deepEqual(pythonCalls(lines), [{ from: "g", name: "f" }, { from: "h", name: "f" }]);
+});
+
+test("a python line with thousands of backslashes after an open quote scans quickly", () => {
+  withTree({ "x.py": 'x = "' + "\\".repeat(5000) }, (dir) => {
+    const start = performance.now();
+    scanFileByLines(join(dir, "x.py"));
+    const elapsed = performance.now() - start;
+    assert.ok(elapsed < 1000, `took ${elapsed.toFixed(0)} ms`);
+  });
 });
