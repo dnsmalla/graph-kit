@@ -66,6 +66,9 @@ is also accepted by `release.yml`, but prefer the plain form. The tag must equal
 - README has a "Using graph-kit from another project" section.
 
 ### Fixed
+- **An import through a symbolic link draws no edge** (TypeScript CLI, `code` scan). The walker skips links, but an
+  import written through a linked folder still drew an edge to a file outside the scanned folder that was not in the
+  node list. An import edge is now kept only when its target is a collected file.
 - **The scanners stay inside the folder they scan** (TypeScript CLI). A symbolic link is no longer followed in a code or
   doc scan, so a linked private file cannot end up in the memory text, and links back to a parent cannot make a scan
   endless. The skills scan still follows a linked skill folder, once, but never a linked file.
