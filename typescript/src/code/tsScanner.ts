@@ -80,6 +80,8 @@ export async function scanCodeWithStats(
   // Split by who can parse them: the compiler API only understands the TS/JS
   // family, so Swift/Kotlin/Python go to the line scanner instead of being
   // handed to `ts.createProgram` (which would silently produce nothing).
+  // An import may only point at a file the walk collected: it skips links, oversize, .d.ts and files past the limit.
+  const collectedRel = new Set(collected.map((f) => relative(rootAbs, f)));
   const files = collected.filter((f) => !lineScannedLanguage(f));
   const lineFiles = collected.filter((f) => lineScannedLanguage(f) !== null);
   const nodes: CGNode[] = [];
@@ -139,7 +141,7 @@ export async function scanCodeWithStats(
       // imports → file → file (extracted)
       if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
         const target = resolveImport(file, stmt.moduleSpecifier.text, rootAbs);
-        if (target) addEdge(fileId, `file:${target}`, "imports", "EXTRACTED");
+        if (target && collectedRel.has(target)) addEdge(fileId, `file:${target}`, "imports", "EXTRACTED");
         continue;
       }
       emitDeclaration(stmt, fileId, rel, pushNode, addEdge, addSymbolName, heritages);

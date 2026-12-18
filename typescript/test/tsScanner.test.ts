@@ -225,3 +225,29 @@ test("when d.js and d.ts both exist, the import picks the TypeScript source d.ts
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("an import through a symbolic link folder makes no edge to the linked file", async (t) => {
+  const dir = repo({
+    "src/main.ts": "import { x } from './link/o.js';\nimport { ok } from './ok';\nexport const y = x() + ok();\n",
+    "src/ok.ts": "export function ok() { return 1; }\n",
+  });
+  const outsideDir = mkdtempSync(join(tmpdir(), "gk-link-"));
+  try {
+    writeFileSync(join(outsideDir, "o.ts"), "export function x() { return 2; }\n");
+    try {
+      symlinkSync(outsideDir, join(dir, "src", "link"), "dir");
+    } catch (err) {
+      t.skip(`cannot create symbolic links here: ${(err as Error).message}`);
+      return;
+    }
+    const g = await scanCode(dir);
+    const importsOf = (to: string) =>
+      g.edges.some((e) => e.fromId === "file:src/main.ts" && e.toId === to && e.kind === "imports");
+    assert.equal(importsOf("file:src/link/o.ts"), false, "a file reached only through a link is not an edge target");
+    assert.equal(g.nodes.some((n) => n.id === "file:src/link/o.ts"), false);
+    assert.equal(importsOf("file:src/ok.ts"), true, "an ordinary import in the same project still resolves");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(outsideDir, { recursive: true, force: true });
+  }
+});
