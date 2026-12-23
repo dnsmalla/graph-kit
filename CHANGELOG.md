@@ -74,7 +74,8 @@ is also accepted by `release.yml`, but prefer the plain form. The tag must equal
   bringing that graph to about 12 MB, under the desktop's 32 MB read limit.
 - **CI covers the whole repository.** `ci.yml` also runs the Rust crate (`cargo test`, both clippy
   runs), the WASM glue reproducibility check (`build-os-wasm.sh --check --strict --glue-only`) and the web page
-  (type-check and tests). The release workflow reuses that matrix before publishing.
+  (type-check and tests), and fails when `bin/graph-kit.js` is not a fresh build of `typescript/src`.
+  The release workflow reuses that matrix before publishing.
 - `scripts/build-os-wasm.sh` honours `OS_WASM_TOOLCHAIN` and remaps build paths, so the committed
   WASM no longer embeds the build machine's paths. `web/src/wasm/bytes.ts` was regenerated; the
   glue (`pkg/`) is unchanged.
