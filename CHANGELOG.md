@@ -10,6 +10,19 @@ is also accepted by `release.yml`, but prefer the plain form. The tag must equal
 
 ## [Unreleased]
 
+### Changed
+- **`index.md` is a short outline with a hard size budget** (TypeScript, `update`, `memory --index`,
+  `index`): counts, then one line per document, skill or agent, and code file, at most 32,000 characters
+  (`IndexOptions.maxChars`). Each cut section says how many entries it left out. The per-edge
+  "Cross-references" list and the "Containers" heading are gone; every node and edge stays in `graph.json`.
+
+### Fixed
+- **A one-word heading mentioned in prose no longer links to every section with that heading**
+  (TypeScript). "Overview" or "Security" produced thousands of `relatedTo`/`AMBIGUOUS` edges. As in the
+  Swift generator, only titles of two or more words are matched, and each body is tested only against
+  titles whose first word it contains, which also makes the pass much faster. Wiki-links, tags and
+  containment edges are unchanged.
+
 ### Added
 - **Python imports reach files, and Python calls are edges** (TypeScript CLI, `code` scan). An import of a
   module in the scanned tree (`import utils`, `from pkg.mod import x`, `from .helpers import y`) now points at
