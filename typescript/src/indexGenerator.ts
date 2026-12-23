@@ -1,6 +1,6 @@
 // Render a CGData graph to a human + agent readable markdown index: a short
 // outline — stats, then one line per document, capability and code file — that
-// an agent can read in full. It has a hard size budget; graph.json holds the rest.
+// an agent can read in full. It has a hard size budget; the graph JSON holds the rest.
 
 import { dirname, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -43,7 +43,7 @@ export function generateIndex(graph: CGData, opts: IndexOptions = {}): string {
 
   const out = [`# ${title}`, "", ...statsSection(graph), ""];
   out.push(
-    "This is an outline. Every node and edge is in the graph JSON (graph.json): " +
+    "This is an outline. Every node and edge is in the graph JSON next to this file: " +
       "search it for a title or path, then follow `fromId`/`toId`.",
   );
   if (root) out.push(`Document paths are relative to \`${root}\`.`);
@@ -71,7 +71,7 @@ export function generateIndex(graph: CGData, opts: IndexOptions = {}): string {
       shown++;
     }
     if (shown < entries.length) {
-      lines.push(`- _${entries.length - shown} of ${entries.length} left out; search graph.json._`);
+      lines.push(`- _${entries.length - shown} of ${entries.length} left out; search the graph JSON._`);
     }
     room -= lines.join("\n").length + 1;
     out.push(...lines);

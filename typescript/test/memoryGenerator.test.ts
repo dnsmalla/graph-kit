@@ -409,7 +409,9 @@ test("generateIndex stays inside its budget and says how much it left out", () =
     const { graph } = generateFromDir(dir);
     const md = generateIndex(graph, { maxChars: 2000 });
     assert.ok(md.length <= 2000, `index is ${md.length} characters`);
-    const left = Number(/_(\d+) of 80 left out; search graph\.json\._/.exec(md)?.[1]);
+    const left = Number(/_(\d+) of 80 left out; search the graph JSON\._/.exec(md)?.[1]);
+    // Callers choose the graph's file name (llm-ide writes graph-code.json), so the index must not name one.
+    assert.doesNotMatch(md, /graph\.json/);
     assert.equal(left + (md.match(/^- doc-/gm)?.length ?? 0), 80);
   });
 });

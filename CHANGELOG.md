@@ -14,7 +14,8 @@ is also accepted by `release.yml`, but prefer the plain form. The tag must equal
 - **`index.md` is a short outline with a hard size budget** (TypeScript, `update`, `memory --index`,
   `index`): counts, then one line per document, skill or agent, and code file, at most 32,000 characters
   (`IndexOptions.maxChars`). Each cut section says how many entries it left out. The per-edge
-  "Cross-references" list and the "Containers" heading are gone; every node and edge stays in `graph.json`.
+  "Cross-references" list and the "Containers" heading are gone; every node and edge stays in the graph JSON,
+  which the index mentions without a file name, because the caller chooses it.
 
 ### Fixed
 - **A long section is cut at the same character as in Swift** (TypeScript). The 4,000-character limit
