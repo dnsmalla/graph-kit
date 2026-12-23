@@ -1,7 +1,7 @@
 // Walks .md / .mdx / .markdown / .txt files and generates "memory chunks" —
 // heading-bounded sections of text. Each chunk is a graph node; chunks link to
 // their doc via `contains` (doc → chunk), and to each other via wiki-links (`references`),
-// shared tags (`relatedTo`, capped), and whole-word title mentions (`relatedTo`).
+// shared tags (`relatedTo`, capped), and whole-word mentions of multi-word titles (`relatedTo`).
 // Faithful port of the Swift `MemoryGenerator`. v1: no LLM, no embeddings.
 
 import { createHash } from "node:crypto";
@@ -202,18 +202,26 @@ export function assembleGraph(docs: DocMeta[]): { graph: CGData; chunks: MemoryC
     }
   }
 
-  // (3) Whole-word title fallback for chunks lacking explicit wiki-links
-  const titleByID = new Map(allChunks.map((c) => [c.id, c.title] as const));
+  // (3) Whole-word title fallback for chunks lacking explicit wiki-links.
+  // Same rule as Swift: one-word titles ("Overview", "Security") match half the
+  // corpus, so only titles of two or more words count. A title can only match a
+  // body that has its first word, so each body is tested against those alone.
+  const byFirstWord = new Map<string, { id: string; needle: string }[]>();
+  for (const c of allChunks) {
+    const needle = c.title.toLowerCase();
+    const words = wordTokens(needle);
+    if (needle.length < 5 || words.length < 2) continue;
+    (byFirstWord.get(words[0]!) ?? byFirstWord.set(words[0]!, []).get(words[0]!)!).push({ id: c.id, needle });
+  }
   for (const c of allChunks) {
     if (c.wikiLinks.length > 0) continue;
     // Fences stripped here too, matching Swift: an identifier mentioned only
     // inside a code sample is not a topical reference to another chunk.
     const body = strippingFencedBlocks(c.body).toLowerCase();
-    for (const [otherID, otherTitle] of titleByID) {
-      if (otherID === c.id) continue;
-      const needle = otherTitle.toLowerCase();
-      if (needle.length < 5) continue;
-      if (containsWholeWord(body, needle)) emit(c.id, otherID, "relatedTo", "AMBIGUOUS");
+    for (const word of new Set(wordTokens(body))) {
+      for (const { id, needle } of byFirstWord.get(word) ?? []) {
+        if (containsWholeWord(body, needle)) emit(c.id, id, "relatedTo", "AMBIGUOUS");
+      }
     }
   }
 
@@ -605,6 +613,10 @@ export function containsWholeWord(haystack: string, needle: string): boolean {
     if (leftOK && rightOK) return true;
     from = idx + 1;
   }
+}
+
+function wordTokens(s: string): string[] {
+  return s.split(/[^\p{L}\p{N}]+/u).filter((w) => w !== "");
 }
 
 function isWordChar(ch: string): boolean {

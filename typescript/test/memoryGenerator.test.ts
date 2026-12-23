@@ -109,7 +109,7 @@ test("generateIndex renders stats and containers", () => {
     const md = generateIndex(graph, { title: "Memory Index" });
     assert.match(md, /# Memory Index/);
     assert.match(md, /\*\*Nodes:\*\*/);
-    assert.match(md, /## Containers/);
+    assert.match(md, /## Documents \(1\)\n\n- notes\.md: Alpha; Beta/);
   });
 });
 
@@ -385,4 +385,31 @@ test("the doc walk does not follow symbolic links out of the vault", (t) => {
   } finally {
     rmSync(outsideRoot, { recursive: true, force: true });
   }
+});
+
+test("a one-word heading mentioned in prose does not link, a multi-word one does", () => {
+  withTempVault(
+    {
+      "a.md": "# Overview\nx\n\n# Release Checklist\ny\n",
+      "b.md": "# Notes\nAn overview of the release checklist.\n",
+    },
+    (dir) => {
+      const { graph } = generateFromDir(dir);
+      const title = new Map(graph.nodes.map((n) => [n.id, n.title] as const));
+      const targets = graph.edges.filter((e) => e.kind === "relatedTo").map((e) => title.get(e.toId));
+      assert.deepEqual(targets, ["Release Checklist"]);
+    },
+  );
+});
+
+test("generateIndex stays inside its budget and says how much it left out", () => {
+  const files: Record<string, string> = {};
+  for (let i = 0; i < 80; i++) files[`doc-${String(i).padStart(2, "0")}.md`] = `# Heading number ${i}\nbody\n`;
+  withTempVault(files, (dir) => {
+    const { graph } = generateFromDir(dir);
+    const md = generateIndex(graph, { maxChars: 2000 });
+    assert.ok(md.length <= 2000, `index is ${md.length} characters`);
+    const left = Number(/_(\d+) of 80 left out; search graph\.json\._/.exec(md)?.[1]);
+    assert.equal(left + (md.match(/^- doc-/gm)?.length ?? 0), 80);
+  });
 });

@@ -101,6 +101,9 @@ const DEFAULT_CORPUS = {
   "links.md":
     "# Links\n\nSee [[Plain]] and [[Tagged]] for context.\n\n" +
     "## Fenced\n\n```\n[[NotALink]] and #notatag\n# Not A Real Heading\n```\n\nTail.\n",
+  // Title mentions: only a heading of two or more words may link.
+  "titles.md": "# Overview\n\nx\n\n# Release Checklist\n\ny\n",
+  "title-mentions.md": "# Title Mentions\n\nAn overview of the release checklist.\n",
 };
 
 function buildCorpus(dir) {
