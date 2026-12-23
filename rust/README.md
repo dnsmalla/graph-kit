@@ -52,9 +52,9 @@ are optional and enabled only by the `wasm` feature. The crate builds as `cdylib
 wasm-bindgen) and `rlib` (for tests and Rust callers). The wasm entry points install the panic
 hook once, so a panic shows up in the browser console.
 
-The `[profile.release]` is tuned for size (`opt-level = "z"`, LTO, one codegen unit, strip,
-`panic = "abort"`), because the wasm ships inside the web bundle. Native results are the same
-under it; the goldens and parity test pass unchanged.
+The `[profile.release]` is tuned for size (`opt-level = "z"`, LTO, one codegen unit, strip),
+because the wasm ships inside the web bundle; the wasm build scripts add `panic = "abort"`.
+Native results are the same under it; the goldens and parity test pass unchanged.
 
 ## Where Rust deliberately differs from the removed TypeScript
 
