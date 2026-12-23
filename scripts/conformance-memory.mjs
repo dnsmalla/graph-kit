@@ -76,6 +76,9 @@ const DEFAULT_CORPUS = {
   "key-case.md":
     "---\nType: note\nGRAPH-ONLY: true\nRelated-Modules: [kb]\ngraphonly: true\n---\n" +
     "# Key Case\n\nEvery key here is a spelling neither side should honour.\n",
+  // Longer than one chunk may be, in characters that take several code units:
+  // the cut must land on the same character on both sides.
+  "long-emoji.md": "# Long Emoji\n\n" + "\u{1F7E1} caf\u0065\u0301 \u{1F468}\u200D\u{1F469}\u200D\u{1F467} ".repeat(700) + "\n",
   // Merge inputs. These exercise the three doc→code cross-link mechanisms
   // against schema/fixtures/merge-code.json: a wikilink to a code symbol
   // (references/EXTRACTED), declared module affinity in several authoring forms
