@@ -14,7 +14,7 @@ OUT="${1:-$TARGET_DIR/layout-wasm}"
 TC=()
 [ -n "${OS_WASM_TOOLCHAIN:-}" ] && TC=("+$OS_WASM_TOOLCHAIN")
 cd "$ROOT/rust"
-cargo ${TC[@]+"${TC[@]}"} build --release -p graph-layout --lib --target wasm32-unknown-unknown
+CARGO_PROFILE_RELEASE_PANIC=abort cargo ${TC[@]+"${TC[@]}"} build --release -p graph-layout --lib --target wasm32-unknown-unknown
 mkdir -p "$OUT"
 cp "$TARGET_DIR/wasm32-unknown-unknown/release/graph_layout.wasm" "$OUT/graph_layout.wasm"
 printf '%s  %s bytes, %s gzip\n' "$OUT/graph_layout.wasm" \

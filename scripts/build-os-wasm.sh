@@ -85,7 +85,7 @@ check_wasm_bindgen_version() {
 generate_into() {
   local out="$1"
   # Remap the checkout and CARGO_HOME so the embedded paths are the same on every machine.
-  (cd "$RUST_DIR" && RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$ROOT=/graph-kit --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" \
+  (cd "$RUST_DIR" && CARGO_PROFILE_RELEASE_PANIC=abort RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$ROOT=/graph-kit --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" \
     rustup run "$TOOLCHAIN" cargo build --release \
     --target wasm32-unknown-unknown --features wasm -p graph-kit-os)
   wasm-bindgen --target web --omit-default-module-path --experimental-reset-state-function \
