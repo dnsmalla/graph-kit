@@ -17,6 +17,9 @@ is also accepted by `release.yml`, but prefer the plain form. The tag must equal
   "Cross-references" list and the "Containers" heading are gone; every node and edge stays in `graph.json`.
 
 ### Fixed
+- **A long section is cut at the same character as in Swift** (TypeScript). The 4,000-character limit
+  counted UTF-16 units, so a section with emoji was cut earlier than in the Swift generator, sometimes
+  through the middle of an emoji.
 - **A one-word heading mentioned in prose no longer links to every section with that heading**
   (TypeScript). "Overview" or "Security" produced thousands of `relatedTo`/`AMBIGUOUS` edges. As in the
   Swift generator, only titles of two or more words are matched, and each body is tested only against

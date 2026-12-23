@@ -413,3 +413,10 @@ test("generateIndex stays inside its budget and says how much it left out", () =
     assert.equal(left + (md.match(/^- doc-/gm)?.length ?? 0), 80);
   });
 });
+
+test("a long section is cut after 4,000 whole characters, as in Swift", () => {
+  const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}";
+  withTempVault({ "long.md": `# Long\n${family.repeat(5000)}\n` }, (dir) => {
+    assert.equal(generateFromDir(dir).chunks[0]?.body, family.repeat(4000));
+  });
+});

@@ -15,6 +15,16 @@ export const SUPPORTED_EXTENSIONS = new Set(["md", "mdx", "markdown", "txt"]);
 export const MAX_CHUNK_BODY_CHARS = 4000;
 const TAG_CAP = 6;
 
+/** Swift's `prefix`: counts what a reader sees as one character, so an emoji is never cut in half. */
+function firstCharacters(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let count = 0;
+  for (const { index } of new Intl.Segmenter("en", { granularity: "grapheme" }).segment(text)) {
+    if (count++ === max) return text.slice(0, index);
+  }
+  return text;
+}
+
 export interface MemoryChunk {
   id: string;
   docPath: string;
@@ -263,7 +273,7 @@ function chunkDoc(docPath: string, _fileURL: string, docID: string, docTitle: st
       bodyBuf = [];
       return;
     }
-    const bounded = body.slice(0, MAX_CHUNK_BODY_CHARS);
+    const bounded = firstCharacters(body, MAX_CHUNK_BODY_CHARS);
     const id = `${docID}::${shortHash(headingStack.join("/"))}:${chunks.length}`;
     const kind = classify(headingStack[headingStack.length - 1], bounded) ?? defaultKind;
     // Scan with fenced code blocks removed, as Swift does. A code sample that
