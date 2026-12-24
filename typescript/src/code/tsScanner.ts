@@ -15,7 +15,7 @@ import { join, extname, relative, resolve, dirname } from "node:path";
 import type { CGData, CGEdge, CGNode, CGNodeKind } from "../models.js";
 import { EXCLUDED_DIRS } from "../exclusions.js";
 import { loadScipIndex, parseScipJson } from "./scipScanner.js";
-import { LINE_SCANNED_EXTS, lineScannedLanguage, scanFileByLines } from "./lineScanner.js";
+import { LINE_SCANNED_EXTS, countLines, lineScannedLanguage, scanFileByLines } from "./lineScanner.js";
 
 // .mjs/.cjs belong here: `language()` below already maps them to javascript,
 // but omitting them from discovery made every ESM-only tree (the whole Node
@@ -126,8 +126,15 @@ export async function scanCodeWithStats(
   // into a merge yielded zero declared-module edges and zero path mentions —
   // silently, since a missing key is indistinguishable from "no modules".
   // `path` is kept as a legacy alias; nothing in-tree reads it.
-  pushNode({ id: fileId, title: rel.split("/").pop() ?? rel, kind: "file",
-             metadata: { source_file: rel, path: rel, language } });
+  // `loc` is set after the read, on the node already pushed: an unreadable
+  // file keeps its node without `loc`, and the file is read only once.
+  const fileNode: CGNode = {
+    id: fileId,
+    title: rel.split("/").pop() ?? rel,
+    kind: "file",
+    metadata: { source_file: rel, path: rel, language },
+  };
+  pushNode(fileNode);
 
     let text: string;
     try {
@@ -135,6 +142,7 @@ export async function scanCodeWithStats(
     } catch {
       continue;
     }
+    fileNode.metadata["loc"] = String(countLines(text));
     const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true);
 
     for (const stmt of sf.statements) {
@@ -146,7 +154,7 @@ export async function scanCodeWithStats(
       }
       emitDeclaration(stmt, fileId, rel, pushNode, addEdge, addSymbolName, heritages);
     }
-    if (includeCalls) collectCalls(sf, rel, callSites);
+    if (includeCalls) collectCalls(sf, rel, nodeIds, callSites);
   }
 
   // Resolve call sites against collected symbol names (name-based, no type info):
@@ -172,19 +180,24 @@ export async function scanCodeWithStats(
   // ---- Line-scanned languages (Swift / Kotlin / Python) -------------------
   // Python resolves its imports and calls inside the tree, so it needs the scanned file set and its own name table
   // (a Python call must never resolve to a TypeScript symbol of the same name).
-  const scannedPy = new Set(lineFiles.filter((f) => extname(f) === ".py").map((f) => relative(rootAbs, f)));
+  // Read once up front: a file that cannot be read gets no node, so an import of it must not resolve to one.
+  const lineScanned = lineFiles.flatMap((file) => {
+    const structure = scanFileByLines(file);
+    return structure ? [{ file, structure }] : [];
+  });
+  const scannedPy = new Set(lineScanned
+    .filter(({ file }) => extname(file) === ".py")
+    .map(({ file }) => relative(rootAbs, file)));
   const pySymbolIdsByName = new Map<string, string[]>();
   const pyCallSites: Array<{ fromId: string; name: string }> = [];
-  for (const file of lineFiles) {
-    const structure = scanFileByLines(file);
-    if (!structure) continue;
+  for (const { file, structure } of lineScanned) {
     const rel = relative(rootAbs, file);
     const fileId = `file:${rel}`;
     pushNode({
       id: fileId,
       title: rel.split("/").pop() ?? rel,
       kind: "file",
-      metadata: { source_file: rel, path: rel, language: structure.language },
+      metadata: { source_file: rel, path: rel, language: structure.language, loc: String(structure.loc) },
     });
     for (const symbol of structure.symbols) {
       const id = `symbol:${rel}#${symbol.name}`;
@@ -336,30 +349,45 @@ function calleeName(expr: ts.Expression): string | null {
 }
 
 /**
- * Walk a file collecting (enclosing-symbol-id, called-name) for every call inside a
- * function/method/arrow-const body. The enclosing id mirrors the ids emitDeclaration
- * assigns, so resolution can link symbol→symbol `calls` edges.
+ * The symbol id `emitDeclaration` gives a declaration node, or null when it gives none. Only top-level functions,
+ * top-level `const f = () => …` and methods of top-level classes get a node; a nested declaration has none, so a
+ * call inside it must be attributed to the nearest enclosing declaration that does.
+ */
+function ownerIdOf(node: ts.Node, rel: string): string | null {
+  if (ts.isFunctionDeclaration(node) && node.name && ts.isSourceFile(node.parent)) {
+    return `symbol:${rel}#${node.name.text}`;
+  }
+  if (ts.isMethodDeclaration(node) && ts.isIdentifier(node.name) && ts.isClassDeclaration(node.parent)
+      && node.parent.name && ts.isSourceFile(node.parent.parent)) {
+    return `symbol:${rel}#${node.parent.name.text}.${node.name.text}`;
+  }
+  if (
+    ts.isVariableDeclaration(node) &&
+    ts.isIdentifier(node.name) &&
+    node.initializer &&
+    (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer)) &&
+    ts.isVariableStatement(node.parent.parent) &&
+    ts.isSourceFile(node.parent.parent.parent)
+  ) {
+    return `symbol:${rel}#${node.name.text}`;
+  }
+  return null;
+}
+
+/**
+ * Walk a file collecting (enclosing-symbol-id, called-name) for every call inside a top-level
+ * function/method/arrow-const body. `emitted` holds the ids of nodes already pushed (this file's declarations are
+ * pushed before the walk), so an edge never starts at an id with no node.
  */
 function collectCalls(
   sf: ts.SourceFile,
   rel: string,
+  emitted: ReadonlySet<string>,
   out: Array<{ fromId: string; name: string }>,
 ): void {
   const visit = (node: ts.Node, enclosing: string | null): void => {
-    let next = enclosing;
-    if (ts.isFunctionDeclaration(node) && node.name) {
-      next = `symbol:${rel}#${node.name.text}`;
-    } else if (ts.isMethodDeclaration(node) && ts.isIdentifier(node.name)) {
-      const cls = ts.isClassDeclaration(node.parent) && node.parent.name ? node.parent.name.text : "";
-      next = cls ? `symbol:${rel}#${cls}.${node.name.text}` : enclosing;
-    } else if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.initializer &&
-      (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))
-    ) {
-      next = `symbol:${rel}#${node.name.text}`;
-    }
+    const owner = ownerIdOf(node, rel);
+    const next = owner !== null && emitted.has(owner) ? owner : enclosing;
     if (ts.isCallExpression(node) && enclosing) {
       const name = calleeName(node.expression);
       if (name) out.push({ fromId: enclosing, name });

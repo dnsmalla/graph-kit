@@ -18,6 +18,14 @@ is also accepted by `release.yml`, but prefer the plain form. The tag must equal
   which the index mentions without a file name, because the caller chooses it.
 
 ### Fixed
+- **A call inside a nested function no longer starts an edge from a node that does not exist** (TypeScript,
+  `code` scan). Only top-level functions, top-level arrow consts and class methods get a node, but a call inside any
+  named function, nested arrow or nested class method was attributed to that function's id, so the graph had
+  `calls` edges with a dangling `fromId`. The call is now attributed to the nearest enclosing declaration that has
+  a node, and a call with none is dropped, as top-level code always was.
+- **A Python import of a file that cannot be read no longer points at a missing file node** (TypeScript, `code`
+  scan). Such a file gets no node, but its import still resolved to it; the import now names a module, as an
+  unresolved import does.
 - **A long section is cut at the same character as in Swift** (TypeScript). The 4,000-character limit
   counted UTF-16 units, so a section with emoji was cut earlier than in the Swift generator, sometimes
   through the middle of an emoji.
@@ -28,6 +36,11 @@ is also accepted by `release.yml`, but prefer the plain form. The tag must equal
   containment edges are unchanged.
 
 ### Added
+- **File nodes carry their line count** (TypeScript CLI, `code` scan). Every file node from a code scan has
+  `metadata.loc`, the number of lines as a decimal string, counted like `wc -l` (plus one for an unterminated
+  last line; an empty file is `"0"`). A file that cannot be read keeps its node without `loc`. A refactoring
+  loop can use it to find files that are too long without reading them. The Swift scanner's `loc` leaves out blank
+  lines, so the two numbers differ for the same file.
 - **Python imports reach files, and Python calls are edges** (TypeScript CLI, `code` scan). An import of a
   module in the scanned tree (`import utils`, `from pkg.mod import x`, `from .helpers import y`) now points at
   that file instead of a `module:<name>` node, so a Python import cycle is a cycle in the graph and an unused

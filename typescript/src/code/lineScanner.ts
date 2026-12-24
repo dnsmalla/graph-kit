@@ -47,8 +47,21 @@ export interface LineSymbol {
   declaration: string;
 }
 
+/**
+ * Number of lines in a file, counted like `wc -l` plus one for an unterminated
+ * last line, so an empty file is 0. Used for the `loc` metadata of file nodes,
+ * which the refactoring loop reads to find files that are too long.
+ */
+export function countLines(text: string): number {
+  if (text === "") return 0;
+  const newlines = text.split("\n").length - 1;
+  return text.endsWith("\n") ? newlines : newlines + 1;
+}
+
 export interface LineFileStructure {
   language: string;
+  /** Line count of the file (`countLines`), carried as the file node's `loc`. */
+  loc: number;
   imports: string[];
   symbols: LineSymbol[];
   /** Python only: each call made inside a `def` body, as (enclosing def name, called name). */
@@ -186,7 +199,8 @@ export function scanFileByLines(absPath: string): LineFileStructure | null {
     const symbol = symbolFromLine(line, language);
     if (symbol) symbols.push({ ...symbol, line: i + 1 });
   }
-  return { language, imports, symbols, calls: language === "python" ? pythonCalls(lines) : [] };
+  return { language, loc: countLines(text), imports, symbols,
+           calls: language === "python" ? pythonCalls(lines) : [] };
 }
 
 const PY_KEYWORDS = new Set([
