@@ -11,6 +11,16 @@ is also accepted by `release.yml`, but prefer the plain form. The tag must equal
 ## [Unreleased]
 
 ### Changed
+- **A call or `extends` links to what the name refers to, not to every symbol with that name** (TypeScript, `code`
+  scan). Names are followed the way the language does it: a local declaration first, then the file's imports (renamed,
+  default, namespace, re-exported, `require`, `await import`), and methods through `this`, `super`, class fields, typed
+  parameters and `new`. A name that leads nowhere in the scanned tree has no edge, so there are no `AMBIGUOUS` calls
+  edges any more. Measured against the TypeScript type checker on 1,334 files of a real project: 14% of the calls edges
+  were real before, all inspected ones are now, and 98% of the real calls are found (89% before). `new Foo()` and
+  `<Foo/>` are calls. Python calls follow the file's imports in the same way; a method of an unknown object has no edge.
+- **Files git ignores are not scanned** (TypeScript, `code` scan), so a staged copy of the source or generated output
+  does not enter the graph twice. A repository inside the tree (a clone under an ignored `code/`, a submodule) answers
+  for its own files, and a linked worktree inside the tree is left out. Without git every file is scanned, as before.
 - **`index.md` is a short outline with a hard size budget** (TypeScript, `update`, `memory --index`,
   `index`): counts, then one line per document, skill or agent, and code file, at most 32,000 characters
   (`IndexOptions.maxChars`). Each cut section says how many entries it left out. The per-edge
@@ -36,6 +46,12 @@ is also accepted by `release.yml`, but prefer the plain form. The tag must equal
   containment edges are unchanged.
 
 ### Added
+- **Rust** (TypeScript, `code` scan): files with `loc`, functions, types, traits and methods with their line, `use`
+  paths as import edges (through modules, re-exports and the other crates of the tree; packages are `module:` nodes),
+  `mod` as `contains`, `impl Trait for Type` as `implements`, and calls by path, `Self::` and `self.`. Tests are left out.
+- **Import aliases** (TypeScript, `code` scan): `paths` and `baseUrl` of any `tsconfig*.json`, `imports` of a
+  `package.json`, and the names of workspace packages lead to their files. `export … from` and `require` are import
+  edges; a lazy `import()` is a `dependsOn` edge, so it does not close an import cycle.
 - **File nodes carry their line count** (TypeScript CLI, `code` scan). Every file node from a code scan has
   `metadata.loc`, the number of lines as a decimal string, counted like `wc -l` (plus one for an unterminated
   last line; an empty file is `"0"`). A file that cannot be read keeps its node without `loc`. A refactoring

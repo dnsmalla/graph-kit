@@ -6,16 +6,21 @@
 // Deterministic: files and members are processed in sorted order, so the output is
 // stable across runs (safe for the idempotent `update` pipeline).
 //
-// Not yet covered (parity gap with the Swift tree-sitter scanner): a call graph.
-// Structural extraction (files, imports, declarations, inheritance) is implemented.
+// This file walks the tree and builds the graph. What a name refers to is decided per language: `callResolver`
+// (JavaScript/TypeScript), `pythonResolver` and `rustScanner`.
 
 import ts from "typescript";
-import { readFileSync, readdirSync, statSync, lstatSync, existsSync } from "node:fs";
-import { join, extname, relative, resolve, dirname } from "node:path";
+import { readFileSync, readdirSync, lstatSync } from "node:fs";
+import { join, extname, relative, resolve } from "node:path";
 import type { CGData, CGEdge, CGNode, CGNodeKind } from "../models.js";
 import { EXCLUDED_DIRS } from "../exclusions.js";
 import { loadScipIndex, parseScipJson } from "./scipScanner.js";
 import { LINE_SCANNED_EXTS, countLines, lineScannedLanguage, scanFileByLines } from "./lineScanner.js";
+import { SymbolResolver, readFileFacts, type FileFacts } from "./callResolver.js";
+import { ModuleResolver } from "./moduleResolver.js";
+import { OwnFiles } from "./gitFiles.js";
+import { PythonResolver } from "./pythonResolver.js";
+import { RustResolver, readRustFile, type RustFile } from "./rustScanner.js";
 
 // .mjs/.cjs belong here: `language()` below already maps them to javascript,
 // but omitting them from discovery made every ESM-only tree (the whole Node
@@ -23,21 +28,6 @@ import { LINE_SCANNED_EXTS, countLines, lineScannedLanguage, scanFileByLines } f
 const CODE_EXTS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"]);
 // Dotted dirs (.git, .graphkit) are covered by the walk's startsWith(".") check.
 const SKIP_DIRS = EXCLUDED_DIRS;
-const RESOLVE_EXTS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"];
-// Emitted JavaScript ending → the TypeScript source endings it can come from, in priority order.
-const EMITTED_TO_SOURCE = new Map<string, string[]>([
-  [".js", [".ts", ".tsx"]],
-  [".jsx", [".tsx"]],
-  [".mjs", [".mts"]],
-  [".cjs", [".cts"]],
-]);
-
-interface Heritage {
-  symbolId: string;
-  extendsNames: string[];
-  implementsNames: string[];
-}
-
 export interface CodeScanStats {
   /** Code files the walk collected (at most `limit`). */
   files: number;
@@ -82,13 +72,11 @@ export async function scanCodeWithStats(
   // handed to `ts.createProgram` (which would silently produce nothing).
   // An import may only point at a file the walk collected: it skips links, oversize, .d.ts and files past the limit.
   const collectedRel = new Set(collected.map((f) => relative(rootAbs, f)));
-  const files = collected.filter((f) => !lineScannedLanguage(f));
+  const rustFiles = collected.filter((f) => extname(f) === ".rs");
   const lineFiles = collected.filter((f) => lineScannedLanguage(f) !== null);
+  const files = collected.filter((f) => CODE_EXTS.has(extname(f)));
   const nodes: CGNode[] = [];
   const edges: CGEdge[] = [];
-  const symbolIdsByName = new Map<string, string[]>(); // name → ids (for heritage resolution)
-  const heritages: Heritage[] = [];
-  const callSites: Array<{ fromId: string; name: string }> = [];
   const seenEdge = new Set<string>();
   // Node ids must be unique. The Swift reference builder guards this explicitly
   // (`guard !nodeIds.contains(id) else { continue }` in StructureGraphBuilder);
@@ -112,29 +100,25 @@ export async function scanCodeWithStats(
     seenEdge.add(key);
     edges.push({ fromId, toId, kind, confidence });
   };
-  const addSymbolName = (name: string, id: string) => {
-    (symbolIdsByName.get(name) ?? symbolIdsByName.set(name, []).get(name)!).push(id);
-  };
+  const hasNode = (id: string) => nodeIds.has(id);
+  const modules = new ModuleResolver(rootAbs, collectedRel);
+  const facts = new Map<string, FileFacts>();
 
   for (const file of files) {
     const rel = relative(rootAbs, file);
     const fileId = `file:${rel}`;
     const language = [".js", ".jsx", ".mjs", ".cjs"].includes(extname(file)) ? "javascript" : "typescript";
-    // `source_file` is the canonical key: the merge step's module-affinity and
-  // path-mention lookups read it, as do Swift's StructureGraphBuilder and the
-  // SCIP scanner. Emitting only `path` meant a code graph produced HERE fed
-  // into a merge yielded zero declared-module edges and zero path mentions —
-  // silently, since a missing key is indistinguishable from "no modules".
-  // `path` is kept as a legacy alias; nothing in-tree reads it.
-  // `loc` is set after the read, on the node already pushed: an unreadable
-  // file keeps its node without `loc`, and the file is read only once.
-  const fileNode: CGNode = {
-    id: fileId,
-    title: rel.split("/").pop() ?? rel,
-    kind: "file",
-    metadata: { source_file: rel, path: rel, language },
-  };
-  pushNode(fileNode);
+    // `source_file` is the canonical key: the merge step's module-affinity and path-mention lookups read it, as do
+    // Swift's StructureGraphBuilder and the SCIP scanner. `path` is kept as a legacy alias.
+    // `loc` is set after the read, on the node already pushed: an unreadable file keeps its node without `loc`, and the
+    // file is read only once.
+    const fileNode: CGNode = {
+      id: fileId,
+      title: rel.split("/").pop() ?? rel,
+      kind: "file",
+      metadata: { source_file: rel, path: rel, language },
+    };
+    pushNode(fileNode);
 
     let text: string;
     try {
@@ -144,52 +128,40 @@ export async function scanCodeWithStats(
     }
     fileNode.metadata["loc"] = String(countLines(text));
     const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true);
+    for (const stmt of sf.statements) emitDeclaration(stmt, fileId, rel, pushNode, addEdge);
+    const read = readFileFacts({ sf, rel, resolveModule: (spec) => modules.resolve(file, spec), hasNode, includeCalls });
+    facts.set(rel, read);
+    for (const target of read.imports) addEdge(fileId, `file:${target}`, "imports", "EXTRACTED");
+    // A lazy import is a dependency, but not an import edge: it is how a cycle is broken, and cycle checks count imports.
+    for (const target of read.lazyImports) addEdge(fileId, `file:${target}`, "dependsOn", "EXTRACTED");
+  }
 
-    for (const stmt of sf.statements) {
-      // imports → file → file (extracted)
-      if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
-        const target = resolveImport(file, stmt.moduleSpecifier.text, rootAbs);
-        if (target && collectedRel.has(target)) addEdge(fileId, `file:${target}`, "imports", "EXTRACTED");
-        continue;
+  // Every file is read, so a name can be followed across files. One that leads to no symbol here gets no edge.
+  const symbols = new SymbolResolver(facts, hasNode);
+  for (const { calls, classes } of facts.values()) {
+    for (const [classId, info] of classes) {
+      for (const [kind, refs] of [["inherits", info.extends], ["implements", info.implements]] as const) {
+        for (const ref of refs) {
+          const target = symbols.symbol(ref);
+          if (target) addEdge(classId, target, kind, "INFERRED");
+        }
       }
-      emitDeclaration(stmt, fileId, rel, pushNode, addEdge, addSymbolName, heritages);
     }
-    if (includeCalls) collectCalls(sf, rel, nodeIds, callSites);
-  }
-
-  // Resolve call sites against collected symbol names (name-based, no type info):
-  // a unique name match → INFERRED; an ambiguous (multi-match) name → AMBIGUOUS.
-  // Calls to names with no in-repo symbol (library/builtins) are dropped.
-  for (const c of callSites) {
-    const targets = symbolIdsByName.get(c.name);
-    if (!targets || targets.length === 0) continue;
-    const confidence = targets.length === 1 ? "INFERRED" : "AMBIGUOUS";
-    for (const id of targets) addEdge(c.fromId, id, "calls", confidence);
-  }
-
-  // Resolve heritage names against collected symbol names (name-based → inferred).
-  for (const h of heritages) {
-    for (const name of h.extendsNames) {
-      for (const id of symbolIdsByName.get(name) ?? []) addEdge(h.symbolId, id, "inherits", "INFERRED");
-    }
-    for (const name of h.implementsNames) {
-      for (const id of symbolIdsByName.get(name) ?? []) addEdge(h.symbolId, id, "implements", "INFERRED");
+    for (const { fromId, ref } of calls) {
+      const target = symbols.symbol(ref);
+      if (target) addEdge(fromId, target, "calls", "INFERRED");
     }
   }
 
   // ---- Line-scanned languages (Swift / Kotlin / Python) -------------------
-  // Python resolves its imports and calls inside the tree, so it needs the scanned file set and its own name table
-  // (a Python call must never resolve to a TypeScript symbol of the same name).
   // Read once up front: a file that cannot be read gets no node, so an import of it must not resolve to one.
   const lineScanned = lineFiles.flatMap((file) => {
     const structure = scanFileByLines(file);
     return structure ? [{ file, structure }] : [];
   });
-  const scannedPy = new Set(lineScanned
-    .filter(({ file }) => extname(file) === ".py")
-    .map(({ file }) => relative(rootAbs, file)));
-  const pySymbolIdsByName = new Map<string, string[]>();
-  const pyCallSites: Array<{ fromId: string; name: string }> = [];
+  const python = new PythonResolver(rootAbs, new Map(lineScanned
+    .filter(({ structure }) => structure.language === "python")
+    .map(({ file, structure }) => [relative(rootAbs, file), structure.bindings])), hasNode);
   for (const { file, structure } of lineScanned) {
     const rel = relative(rootAbs, file);
     const fileId = `file:${rel}`;
@@ -209,17 +181,12 @@ export async function scanCodeWithStats(
                     line: `L${symbol.line}` },
       })) continue;
       addEdge(fileId, id, "contains", "EXTRACTED");
-      addSymbolName(symbol.name, id);
-      if (structure.language === "python") {
-        (pySymbolIdsByName.get(symbol.name) ?? pySymbolIdsByName.set(symbol.name, []).get(symbol.name)!).push(id);
-      }
     }
-    if (includeCalls) for (const call of structure.calls) pyCallSites.push({ fromId: `symbol:${rel}#${call.from}`, name: call.name });
     for (const module of structure.imports) {
       // A Python import of a module in the scanned tree points at that file, so import cycles and unused files are
       // visible in the graph. Anything else (the standard library, packages, Swift/Kotlin modules) is a name, not a
       // path: the edge points at a synthetic module node, the same shape an unresolved TS/JS import takes.
-      const local = structure.language === "python" ? resolvePythonImport(file, module, rootAbs, scannedPy) : null;
+      const local = structure.language === "python" ? python.module(rel, module) : null;
       if (local) {
         addEdge(fileId, `file:${local}`, "imports", "EXTRACTED");
         continue;
@@ -229,15 +196,23 @@ export async function scanCodeWithStats(
                  metadata: { module, language: structure.language } });
       addEdge(fileId, moduleId, "imports", "EXTRACTED");
     }
+    // `from pkg import mod` names the module, not only its package.
+    for (const { module, name } of structure.bindings.names.values()) {
+      const target = name === null ? null : python.submodule(rel, module, name);
+      if (target) addEdge(fileId, `file:${target}`, "imports", "EXTRACTED");
+    }
   }
 
-  // Python calls, resolved like the TypeScript ones: a unique name → INFERRED, several → AMBIGUOUS, none → dropped.
-  for (const c of pyCallSites) {
-    const targets = pySymbolIdsByName.get(c.name);
-    if (!targets || !nodeIds.has(c.fromId)) continue;
-    const confidence = targets.length === 1 ? "INFERRED" : "AMBIGUOUS";
-    for (const id of targets) addEdge(c.fromId, id, "calls", confidence);
+  if (includeCalls) for (const { file, structure } of lineScanned) {
+    const rel = relative(rootAbs, file);
+    for (const call of structure.calls) {
+      const fromId = `symbol:${rel}#${call.from}`;
+      const target = nodeIds.has(fromId) ? python.call(rel, call) : null;
+      if (target) addEdge(fromId, target, "calls", "INFERRED");
+    }
   }
+
+  addRust(rootAbs, rustFiles, includeCalls, pushNode, addEdge, hasNode);
 
   return {
     graph: { nodes, edges, layers: [], tour: [] },
@@ -245,31 +220,62 @@ export async function scanCodeWithStats(
   };
 }
 
-/**
- * The scanned file a Python import names, repo-relative, or null. `from .m import x` / `from .. import y` resolve from
- * the importing file's package; `import a.b` is absolute (Python 3 has no implicit relative imports), so it is tried from
- * the scan root first, then beside the importing file (a script run directly has its own folder on `sys.path`).
- * `a/b.py` wins over the package `a/b/__init__.py`, as in Python.
- */
-export function resolvePythonImport(fromFile: string, module: string, rootAbs: string, scanned: ReadonlySet<string>): string | null {
-  const dots = /^\.*/.exec(module)![0].length;
-  const parts = module.slice(dots).split(".").filter(Boolean);
-  let bases: string[];
-  if (dots > 0) {
-    let dir = dirname(fromFile);
-    for (let i = 1; i < dots; i++) dir = dirname(dir);
-    bases = [dir];
-  } else {
-    bases = [rootAbs, dirname(fromFile)];
-  }
-  for (const base of bases) {
-    const stem = join(base, ...parts);
-    for (const candidate of parts.length > 0 ? [`${stem}.py`, join(stem, "__init__.py")] : [join(stem, "__init__.py")]) {
-      const rel = relative(rootAbs, candidate);
-      if (!rel.startsWith("..") && scanned.has(rel)) return rel;
+type PushNode = (node: CGNode) => boolean;
+type AddEdge = (from: string, to: string, kind: CGEdge["kind"], confidence: CGEdge["confidence"]) => void;
+
+function addRust(rootAbs: string, files: readonly string[], includeCalls: boolean, pushNode: PushNode, addEdge: AddEdge, hasNode: (id: string) => boolean): void {
+  const read = new Map<string, RustFile>();
+  for (const file of files) {
+    const rel = relative(rootAbs, file);
+    const rust = readRustFile(file);
+    if (!rust) continue;
+    read.set(rel, rust);
+    const fileId = `file:${rel}`;
+    pushNode({ id: fileId, title: rel.split("/").pop() ?? rel, kind: "file", metadata: { source_file: rel, path: rel, language: "rust", loc: String(rust.loc) } });
+    // Types first: a method hangs off its type, which may be declared below the `impl`.
+    for (const symbol of [...rust.symbols].sort((a, b) => Number(a.kind === "method") - Number(b.kind === "method"))) {
+      const id = `symbol:${rel}#${symbol.name}`;
+      const kind: CGNodeKind = symbol.kind === "function" ? "function" : symbol.kind === "method" || symbol.kind === "trait" ? "symbol" : "classType";
+      if (!pushNode({ id, title: symbol.name, kind, metadata: { source_file: rel, path: rel, symbolKind: symbol.kind, line: `L${symbol.line}` } })) continue;
+      const parentId = `symbol:${rel}#${symbol.parent}`;
+      addEdge(symbol.parent && hasNode(parentId) ? parentId : fileId, id, "contains", "EXTRACTED");
     }
   }
-  return null;
+  const resolver = new RustResolver(rootAbs, read, hasNode);
+  for (const [rel, rust] of read) {
+    const fileId = `file:${rel}`;
+    const symbolOf = (path: readonly string[]): string | null => {
+      const target = resolver.resolve(rel, path);
+      return target?.symbol ? `symbol:${target.file}#${target.symbol}` : null;
+    };
+    const children = new Set<string>();
+    for (const m of rust.modules) {
+      const child = resolver.child(rel, m.name);
+      if (!child) continue;
+      children.add(child);
+      addEdge(fileId, `file:${child}`, "contains", "EXTRACTED");
+    }
+    for (const use of rust.uses) {
+      const target = resolver.resolve(rel, use.path);
+      // A parent using its own module is already linked by `contains`. As an import edge it would make a cycle with every
+      // `use super::…`, which is ordinary Rust and not a fault.
+      if (target) { if (!children.has(target.file)) addEdge(fileId, `file:${target.file}`, "imports", "EXTRACTED"); continue; }
+      const crate = use.path[0];
+      if (!crate || ["crate", "self", "super"].includes(crate) || !/^[a-z_]/.test(crate)) continue;
+      pushNode({ id: `module:${crate}`, title: crate, kind: "other", metadata: { module: crate, language: "rust" } });
+      addEdge(fileId, `module:${crate}`, "imports", "EXTRACTED");
+    }
+    for (const { type, trait } of rust.impls) {
+      const from = symbolOf([type]);
+      const to = symbolOf(trait);
+      if (from && to) addEdge(from, to, "implements", "EXTRACTED");
+    }
+    if (includeCalls) for (const call of rust.calls) {
+      const from = `symbol:${rel}#${call.from}`;
+      const to = hasNode(from) ? symbolOf(call.path) : null;
+      if (to) addEdge(from, to, "calls", "INFERRED");
+    }
+  }
 }
 
 /** `L<n>`: the 1-based line a declaration starts on (the same form the line and SCIP scanners write), so a reader
@@ -283,17 +289,14 @@ function emitDeclaration(
   stmt: ts.Statement,
   fileId: string,
   rel: string,
-  pushNode: (node: CGNode) => boolean,
-  addEdge: (f: string, t: string, k: CGEdge["kind"], c: CGEdge["confidence"]) => void,
-  addSymbolName: (name: string, id: string) => void,
-  heritages: Heritage[],
+  pushNode: PushNode,
+  addEdge: AddEdge,
 ): void {
   const addSymbol = (name: string, kind: CGNodeKind, symbolKind: string, at: ts.Node): string => {
     const id = `symbol:${rel}#${name}`;
     // A duplicate is skipped whole — no second node, no repeated name binding,
     // no repeated containment edge — mirroring the Swift builder's `continue`.
     if (pushNode({ id, title: name, kind, metadata: { source_file: rel, path: rel, symbolKind, line: lineOf(at) } })) {
-      addSymbolName(name, id);
       addEdge(fileId, id, "contains", "EXTRACTED");
     }
     return id;
@@ -303,13 +306,6 @@ function emitDeclaration(
     addSymbol(stmt.name.text, "function", "function", stmt);
   } else if (ts.isClassDeclaration(stmt) && stmt.name) {
     const classId = addSymbol(stmt.name.text, "classType", "class", stmt);
-    const h: Heritage = { symbolId: classId, extendsNames: [], implementsNames: [] };
-    for (const clause of stmt.heritageClauses ?? []) {
-      const names = clause.types.map((t) => (ts.isIdentifier(t.expression) ? t.expression.text : "")).filter(Boolean);
-      if (clause.token === ts.SyntaxKind.ExtendsKeyword) h.extendsNames.push(...names);
-      else if (clause.token === ts.SyntaxKind.ImplementsKeyword) h.implementsNames.push(...names);
-    }
-    heritages.push(h);
     // Methods → symbols owned by the class.
     for (const member of stmt.members) {
       if (ts.isMethodDeclaration(member) && member.name && ts.isIdentifier(member.name)) {
@@ -320,13 +316,7 @@ function emitDeclaration(
       }
     }
   } else if (ts.isInterfaceDeclaration(stmt)) {
-    const ifaceId = addSymbol(stmt.name.text, "symbol", "interface", stmt);
-    const h: Heritage = { symbolId: ifaceId, extendsNames: [], implementsNames: [] };
-    for (const clause of stmt.heritageClauses ?? []) {
-      const names = clause.types.map((t) => (ts.isIdentifier(t.expression) ? t.expression.text : "")).filter(Boolean);
-      if (clause.token === ts.SyntaxKind.ExtendsKeyword) h.extendsNames.push(...names);
-    }
-    heritages.push(h);
+    addSymbol(stmt.name.text, "symbol", "interface", stmt);
   } else if (ts.isVariableStatement(stmt)) {
     // `const f = () => {}` / `const f = function(){}` → function symbol.
     for (const decl of stmt.declarationList.declarations) {
@@ -341,89 +331,6 @@ function emitDeclaration(
   }
 }
 
-/** The called name from a CallExpression target: `foo()`→"foo", `o.bar()`→"bar". */
-function calleeName(expr: ts.Expression): string | null {
-  if (ts.isIdentifier(expr)) return expr.text;
-  if (ts.isPropertyAccessExpression(expr)) return expr.name.text;
-  return null;
-}
-
-/**
- * The symbol id `emitDeclaration` gives a declaration node, or null when it gives none. Only top-level functions,
- * top-level `const f = () => …` and methods of top-level classes get a node; a nested declaration has none, so a
- * call inside it must be attributed to the nearest enclosing declaration that does.
- */
-function ownerIdOf(node: ts.Node, rel: string): string | null {
-  if (ts.isFunctionDeclaration(node) && node.name && ts.isSourceFile(node.parent)) {
-    return `symbol:${rel}#${node.name.text}`;
-  }
-  if (ts.isMethodDeclaration(node) && ts.isIdentifier(node.name) && ts.isClassDeclaration(node.parent)
-      && node.parent.name && ts.isSourceFile(node.parent.parent)) {
-    return `symbol:${rel}#${node.parent.name.text}.${node.name.text}`;
-  }
-  if (
-    ts.isVariableDeclaration(node) &&
-    ts.isIdentifier(node.name) &&
-    node.initializer &&
-    (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer)) &&
-    ts.isVariableStatement(node.parent.parent) &&
-    ts.isSourceFile(node.parent.parent.parent)
-  ) {
-    return `symbol:${rel}#${node.name.text}`;
-  }
-  return null;
-}
-
-/**
- * Walk a file collecting (enclosing-symbol-id, called-name) for every call inside a top-level
- * function/method/arrow-const body. `emitted` holds the ids of nodes already pushed (this file's declarations are
- * pushed before the walk), so an edge never starts at an id with no node.
- */
-function collectCalls(
-  sf: ts.SourceFile,
-  rel: string,
-  emitted: ReadonlySet<string>,
-  out: Array<{ fromId: string; name: string }>,
-): void {
-  const visit = (node: ts.Node, enclosing: string | null): void => {
-    const owner = ownerIdOf(node, rel);
-    const next = owner !== null && emitted.has(owner) ? owner : enclosing;
-    if (ts.isCallExpression(node) && enclosing) {
-      const name = calleeName(node.expression);
-      if (name) out.push({ fromId: enclosing, name });
-    }
-    ts.forEachChild(node, (child) => visit(child, next));
-  };
-  visit(sf, null);
-}
-
-/** Resolve a relative import specifier to a repo-relative file path, or null. */
-function resolveImport(fromFile: string, spec: string, rootAbs: string): string | null {
-  if (!spec.startsWith(".")) return null; // bare/package import — skip (intra-repo only)
-  const base = resolve(dirname(fromFile), spec);
-  // NodeNext projects write the emitted name (./a.js) for a source file a.ts.
-  const emitted = extname(spec);
-  const stem = base.slice(0, base.length - emitted.length);
-  const sourceFirst = (EMITTED_TO_SOURCE.get(emitted) ?? []).map((e) => stem + e);
-  const candidates = [
-    ...sourceFirst,
-    base,
-    ...RESOLVE_EXTS.map((e) => base + e),
-    ...RESOLVE_EXTS.map((e) => join(base, "index" + e)),
-  ];
-  for (const c of candidates) {
-    try {
-      if (existsSync(c) && statSync(c).isFile()) {
-        const rel = relative(rootAbs, c);
-        if (!rel.startsWith("..")) return rel;
-      }
-    } catch {
-      /* ignore */
-    }
-  }
-  return null;
-}
-
 function collectCodeFiles(
   root: string,
   maxFiles: number,
@@ -433,6 +340,7 @@ function collectCodeFiles(
   // Set when an eligible file is found beyond `maxFiles`: that is the only
   // signal that files were left out, so the walk keeps going until it sees one.
   let truncated = false;
+  const own = new OwnFiles(root);
   const walk = (dir: string) => {
     if (truncated) return;
     let entries: string[];
@@ -453,9 +361,12 @@ function collectCodeFiles(
         continue;
       }
       if (st.isSymbolicLink()) continue;
-      if (st.isDirectory()) walk(full);
-      else if (st.isFile() && (CODE_EXTS.has(extname(full)) || LINE_SCANNED_EXTS.has(extname(full).toLowerCase()))
-               && st.size <= maxFileBytes && !name.endsWith(".d.ts")) {
+      if (st.isDirectory()) {
+        if (!own.enter(full)) continue;
+        walk(full);
+        own.leave(full);
+      } else if (st.isFile() && (CODE_EXTS.has(extname(full)) || LINE_SCANNED_EXTS.has(extname(full).toLowerCase()) || name.endsWith(".rs"))
+               && st.size <= maxFileBytes && !name.endsWith(".d.ts") && own.has(full)) {
         if (out.length >= maxFiles) {
           truncated = true;
           return;

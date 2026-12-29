@@ -1,5 +1,5 @@
 // Line-based structure extraction for languages the TypeScript compiler API
-// cannot parse: Swift, Kotlin and Python.
+// cannot parse: Swift, Kotlin and Python. (Rust has its own: `rustScanner`.)
 //
 // Port of the language cases in Swift `GraphKit.FileStructureExtractor`, which
 // reads every file line by line rather than building an AST. Without this the
@@ -66,11 +66,22 @@ export interface LineFileStructure {
   symbols: LineSymbol[];
   /** Python only: each call made inside a `def` body, as (enclosing def name, called name). */
   calls: LineCall[];
+  /** Python only: what the file's imports bind. */
+  bindings: PythonBindings;
 }
 
 export interface LineCall {
   from: string;
   name: string;
+  /** What stands before the dot: `utils` in `utils.money()`, `?` for the result of an expression. */
+  receiver?: string;
+}
+
+export interface PythonBindings {
+  /** Local name → the module, and the name in it (null when the local name is the module itself). */
+  names: Map<string, { module: string; name: string | null }>;
+  /** `from m import *`. */
+  stars: string[];
 }
 
 /** First identifier following `keyword `, or null. */
@@ -200,7 +211,30 @@ export function scanFileByLines(absPath: string): LineFileStructure | null {
     if (symbol) symbols.push({ ...symbol, line: i + 1 });
   }
   return { language, loc: countLines(text), imports, symbols,
-           calls: language === "python" ? pythonCalls(lines) : [] };
+           calls: language === "python" ? pythonCalls(lines) : [],
+           bindings: language === "python" ? pythonBindings(lines) : { names: new Map(), stars: [] } };
+}
+
+/** The names a Python file's imports bind, including `from m import (a,\n  b as c)` over several lines. */
+export function pythonBindings(lines: readonly string[]): PythonBindings {
+  const out: PythonBindings = { names: new Map(), stars: [] };
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^\s*(from|import)\s/.test(lines[i]!)) continue;
+    let line = pythonCode(lines[i]!).trim();
+    while (i + 1 < lines.length && ((line.includes("(") && !line.includes(")")) || line.endsWith("\\"))) {
+      line = `${line.replace(/\\$/, "")} ${pythonCode(lines[++i]!).trim()}`;
+    }
+    const from = /^from\s+([\w.]+)\s+import\s+(.+)$/.exec(line);
+    const list = (from ? from[2]! : line.replace(/^import\s+/, "")).replace(/[()]/g, "").split(";")[0]!.split(",");
+    for (const item of list) {
+      const [name = "", alias] = item.trim().split(/\s+as\s+/);
+      if (!name) continue;
+      if (from && name === "*") out.stars.push(from[1]!);
+      else if (from) out.names.set(alias ?? name, { module: from[1]!, name });
+      else out.names.set(alias ?? name, { module: name, name: null });
+    }
+  }
+  return out;
 }
 
 const PY_KEYWORDS = new Set([
@@ -216,8 +250,8 @@ function pythonCode(line: string): string {
 
 /**
  * Calls inside each `def` body, by indentation: a line belongs to the innermost `def` whose header is less indented.
- * Name-based like the TypeScript scanner's call graph: `f(`, `obj.f(` and `mod.f(` all record `f`, and the graph builder
- * keeps only names that are symbols in the scanned tree. Module-level calls have no enclosing symbol and are skipped.
+ * `mod.f(` records `f` with its receiver `mod`; the graph builder keeps only calls it can follow to a symbol of the
+ * scanned tree. Module-level calls have no enclosing symbol and are skipped.
  * Line-based limits: a call inside a multi-line string, or a string spanning lines, can be misread.
  */
 export function pythonCalls(lines: readonly string[]): LineCall[] {
@@ -240,12 +274,13 @@ export function pythonCalls(lines: readonly string[]): LineCall[] {
     }
     const enclosing = [...stack].reverse().find((f) => f.name !== "")?.name;
     if (!enclosing) continue;
-    for (const m of code.matchAll(/([\p{L}_][\p{L}\p{N}_]*)\s*\(/gu)) {
-      const name = m[1]!;
-      const key = `${enclosing}\u0000${name}`;
-      if (PY_KEYWORDS.has(name) || name === enclosing || seen.has(key)) continue;
+    for (const m of code.matchAll(/(?<![\p{L}\p{N}_])((?:[\p{L}_][\p{L}\p{N}_]*\.)*)([\p{L}_][\p{L}\p{N}_]*)\s*\(/gu)) {
+      const name = m[2]!;
+      const receiver = code[m.index! - 1] === "." ? "?" : m[1]!.slice(0, -1);
+      const key = `${enclosing}\u0000${receiver}\u0000${name}`;
+      if (PY_KEYWORDS.has(name) || (!receiver && name === enclosing) || seen.has(key)) continue;
       seen.add(key);
-      out.push({ from: enclosing, name });
+      out.push(receiver ? { from: enclosing, name, receiver } : { from: enclosing, name });
     }
   }
   return out;
