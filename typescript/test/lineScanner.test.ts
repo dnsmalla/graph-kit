@@ -21,35 +21,6 @@ function withTree(files: Record<string, string>, fn: (dir: string) => void | Pro
   }
 }
 
-// --------------------------------------------------------------------------
-// Symbol extraction — mirrors the language cases in Swift
-// `FileStructureExtractor.symbol(fromLine:language:)`.
-// --------------------------------------------------------------------------
-
-test("swift declarations are recognised", () => {
-  const cases: Array<[string, string, string]> = [
-    ["func go() {}", "go", "function"],
-    ["public final class Thing: Base {", "Thing", "class"],
-    ["struct Point {", "Point", "struct"],
-    ["enum Kind {", "Kind", "enum"],
-    ["protocol Drawable {", "Drawable", "protocol"],
-    ["extension String {", "String", "extension"],
-  ];
-  for (const [line, name, kind] of cases) {
-    const sym = symbolFromLine(line, "swift");
-    assert.equal(sym?.name, name, line);
-    assert.equal(sym?.kind, kind, line);
-  }
-  assert.equal(symbolFromLine("let x = 1", "swift"), null);
-});
-
-test("kotlin declarations are recognised", () => {
-  assert.equal(symbolFromLine("class Foo {", "kotlin")?.name, "Foo");
-  assert.equal(symbolFromLine("fun bar(): Int {", "kotlin")?.kind, "function");
-  assert.equal(symbolFromLine("object Singleton {", "kotlin")?.kind, "class");
-  assert.equal(symbolFromLine("interface Handler {", "kotlin")?.kind, "interface");
-});
-
 test("python declarations are recognised, including async def", () => {
   assert.equal(symbolFromLine("def render(self):", "python")?.name, "render");
   assert.equal(symbolFromLine("async def main():", "python")?.name, "main");
@@ -61,24 +32,15 @@ test("python declarations are recognised, including async def", () => {
   assert.equal(symbolFromLine("return self.class_of(x)", "python"), null);
 });
 
-test("declaration text stops at the opening brace", () => {
-  assert.equal(symbolFromLine("func go(a: Int) -> Int { return a }", "swift")?.declaration,
-               "func go(a: Int) -> Int");
-});
-
 // --------------------------------------------------------------------------
 // Imports
 // --------------------------------------------------------------------------
 
-test("imports are extracted per language", () => {
-  assert.equal(importFromLine("import Foundation", "swift"), "Foundation");
-  assert.equal(importFromLine("import UIKit // comment", "swift"), "UIKit");
-  assert.equal(importFromLine("import kotlin.text.Regex", "kotlin"), "kotlin.text.Regex");
+test("python imports are extracted", () => {
   assert.equal(importFromLine("import os", "python"), "os");
   assert.equal(importFromLine("import a.b.c", "python"), "a.b.c");
   assert.equal(importFromLine("from pkg.mod import thing", "python"), "pkg.mod");
   assert.equal(importFromLine("  # import os", "python"), null, "a comment is not an import");
-  assert.equal(importFromLine("let importCount = 1", "swift"), null);
 });
 
 test("a file yields its symbols and de-duplicated imports", () => {
@@ -119,7 +81,7 @@ test("swift, kotlin and python files reach the code graph", async () => {
       const graph = await scanCode(dir);
       const files = graph.nodes.filter((n) => n.kind === "file").map((n) => n.title).sort();
       assert.deepEqual(files, ["a.swift", "b.kt", "c.py"]);
-      for (const name of ["Thing", "go", "Foo", "bar", "Widget", "render"]) {
+      for (const name of ["Thing", "Thing.go", "Foo", "Foo.bar", "Widget", "render"]) {
         assert.ok(graph.nodes.some((n) => n.title === name), `missing symbol ${name}`);
       }
       assert.ok(graph.edges.some((e) => e.kind === "imports"), "imports became edges");

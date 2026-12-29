@@ -1,21 +1,11 @@
-// Line-based structure extraction for languages the TypeScript compiler API
-// cannot parse: Swift, Kotlin and Python. (Rust has its own: `rustScanner`.)
-//
-// Port of the language cases in Swift `GraphKit.FileStructureExtractor`, which
-// reads every file line by line rather than building an AST. Without this the
-// plugin returned **0 nodes** for a Swift, Kotlin or Python tree — the graph
-// simply did not see them.
+// Line-based structure extraction for Python, which the TypeScript compiler API
+// cannot parse. (Rust has `rustScanner`; Swift and Kotlin have `typedScanner`.)
 //
 // Deliberately NOT byte-parity with the Swift engine, and the code track is not
-// gated for equality the way the doc track is:
-//
-//   * TypeScript/JavaScript go through the TypeScript compiler API here
-//     (`tsScanner`), which yields call and inheritance edges the Swift engine's
-//     line reader cannot produce. Richer, by design.
-//   * Python goes through a real AST in the Swift engine (a `python3`
-//     subprocess); here it is line-based, so nested and conditionally-defined
-//     symbols are missed. Poorer, by necessity — a Node plugin cannot assume a
-//     Python toolchain.
+// gated for equality the way the doc track is: Python goes through a real AST
+// there (a `python3` subprocess); here it is line-based, so nested and
+// conditionally-defined symbols are missed. A Node plugin cannot assume a Python
+// toolchain. The other languages are read more closely here than there.
 //
 // What IS guaranteed is the shape: file nodes carry `source_file`, symbol nodes
 // hang off their file by `contains`, and imports become `imports` edges — so a
@@ -26,9 +16,6 @@ import { extname } from "node:path";
 
 /** Extension → language, for the languages this scanner owns. */
 const LANGUAGE_BY_EXT: Record<string, string> = {
-  ".swift": "swift",
-  ".kt": "kotlin",
-  ".kts": "kotlin",
   ".py": "python",
 };
 
@@ -94,45 +81,14 @@ function nameAfter(trimmed: string, keyword: string): string | null {
   return match ? match[0]! : null;
 }
 
-/** Signature text: up to the first `{`, or the whole trimmed line. */
-function declaration(trimmed: string): string {
-  return (trimmed.split("{")[0] ?? trimmed).trim();
-}
-
-/**
- * Extract a defined symbol from one line, or null.
- *
- * Mirrors Swift `FileStructureExtractor.symbol(fromLine:language:)` for the
- * languages this scanner owns. TypeScript/JavaScript are absent on purpose:
- * they are handled by the compiler-API scanner, not here.
- */
+/** Extract a defined symbol from one line, or null. */
 export function symbolFromLine(line: string, language: string): LineSymbol | null {
   const trimmed = line.trim();
   const make = (name: string, kind: string): LineSymbol => ({
-    name, kind, line: 0, declaration: declaration(trimmed),
+    name, kind, line: 0, declaration: trimmed,
   });
 
   switch (language) {
-    case "swift": {
-      for (const [keyword, kind] of [
-        ["func", "function"], ["class", "class"], ["struct", "struct"],
-        ["enum", "enum"], ["protocol", "protocol"], ["extension", "extension"],
-      ] as const) {
-        const n = nameAfter(trimmed, keyword);
-        if (n) return make(n, kind);
-      }
-      return null;
-    }
-    case "kotlin": {
-      for (const [keyword, kind] of [
-        ["class", "class"], ["fun", "function"], ["object", "class"],
-        ["interface", "interface"],
-      ] as const) {
-        const n = nameAfter(trimmed, keyword);
-        if (n) return make(n, kind);
-      }
-      return null;
-    }
     case "python": {
       // Line-based: `def`/`async def`/`class` at any indentation. The Swift
       // engine uses a real AST here, so it also sees symbols this misses
@@ -154,23 +110,10 @@ export function symbolFromLine(line: string, language: string): LineSymbol | nul
   }
 }
 
-/**
- * Extract an imported module specifier from one line, or null.
- *
- * Mirrors Swift's `importSpecifier` for `swift`, and extends it to Kotlin and
- * Python, which the Swift line reader does not cover (Kotlin has no case there;
- * Python is handled by its AST extractor).
- */
+/** Extract an imported module specifier from one line, or null. */
 export function importFromLine(line: string, language: string): string | null {
   const trimmed = line.trim();
   switch (language) {
-    case "swift":
-    case "kotlin": {
-      if (!trimmed.startsWith("import ")) return null;
-      const mod = trimmed.slice("import ".length).trim();
-      const first = mod.split(/\s+/)[0];
-      return first ? first.replace(/;$/, "") : null;
-    }
     case "python": {
       // `import a.b`, `import a as b`, `from a.b import c`
       const from = /^from\s+([\w.]+)\s+import\s/.exec(trimmed);

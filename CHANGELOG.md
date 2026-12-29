@@ -10,7 +10,19 @@ is also accepted by `release.yml`, but prefer the plain form. The tag must equal
 
 ## [Unreleased]
 
+### Added
+- **Swift and Kotlin have `calls` edges** (TypeScript, `code` scan). A method call is followed through what the value was
+  declared as: properties, parameters, locals, return types, inheritance, extensions, companions and scope functions,
+  then the module (Swift) or the package and imports (Kotlin). A name that leads nowhere, or to more than one symbol, has
+  no edge; the edges are `INFERRED`. Measured against `swiftc` on 153 files of two real projects: no wrong edge, and 91
+  to 99% of the real calls are found. Against the classes `kotlinc` makes of two public libraries: 98%
+  of the edges are in the class files, the others are calls it renames or inlines, and 92% and 77% are found. Not
+  followed: elements of a collection, generic values, `.init(…)`, and the receiver of a Kotlin builder block.
+
 ### Changed
+- **A Swift or Kotlin method is `symbol:<file>#Type.method`** (TypeScript, `code` scan), as in TypeScript and Rust. It was
+  `#method`, so two types of one file with a method of the same name shared one node. Nested types are `Outer.Inner`,
+  and words inside comments and strings are no longer read as declarations.
 - **A call or `extends` links to what the name refers to, not to every symbol with that name** (TypeScript, `code`
   scan). Names are followed the way the language does it: a local declaration first, then the file's imports (renamed,
   default, namespace, re-exported, `require`, `await import`), and methods through `this`, `super`, class fields, typed

@@ -5,7 +5,7 @@ and **text** into a typed node/edge graph. Schema-compatible with the Swift pack
 read and write the same [canonical JSON](../schema/SCHEMA.md), so a Swift app and a
 Node/TS tool can exchange graphs.
 
-> Status: **code → graph** (TS/JS scanner with call edges), **text → graph**,
+> Status: **code → graph** (TS/JS, Swift, Kotlin, Python and Rust scanners with call edges), **text → graph**,
 > **index generation**, **schema validation**, and a **CLI** are implemented and
 > tested (see [CHANGELOG](../CHANGELOG.md)).
 
@@ -64,7 +64,8 @@ graph-kit update . --code ./src --scip index.scip --out .graphkit
 ```
 
 SCIP edges are emitted with confidence `EXTRACTED` and `file:line` provenance.
-TypeScript/JavaScript fall back to the built-in TypeScript-compiler-API scanner; other languages produce no code graph without a SCIP index.
+Without an index the built-in scanners are used: TypeScript/JavaScript through the TypeScript compiler API, and Swift, Kotlin,
+Python and Rust through their own readers. All of them give `imports`, `contains` and `calls` edges; other languages need a SCIP index.
 
 `update` is the workhorse: wire it to a git post-commit hook or a watcher so memory
 refreshes in the background as code changes, cheaply (unchanged files are never re-read).

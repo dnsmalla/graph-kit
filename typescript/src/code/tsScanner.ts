@@ -7,7 +7,7 @@
 // stable across runs (safe for the idempotent `update` pipeline).
 //
 // This file walks the tree and builds the graph. What a name refers to is decided per language: `callResolver`
-// (JavaScript/TypeScript), `pythonResolver` and `rustScanner`.
+// (JavaScript/TypeScript), `pythonResolver`, `rustScanner` and `typedResolver` (Swift, Kotlin).
 
 import ts from "typescript";
 import { readFileSync, readdirSync, lstatSync } from "node:fs";
@@ -21,6 +21,8 @@ import { ModuleResolver } from "./moduleResolver.js";
 import { OwnFiles } from "./gitFiles.js";
 import { PythonResolver } from "./pythonResolver.js";
 import { RustResolver, readRustFile, type RustFile } from "./rustScanner.js";
+import { TYPED_EXTS, readTypedFile, type TypedFile } from "./typedScanner.js";
+import { TypedResolver } from "./typedResolver.js";
 
 // .mjs/.cjs belong here: `language()` below already maps them to javascript,
 // but omitting them from discovery made every ESM-only tree (the whole Node
@@ -68,11 +70,11 @@ export async function scanCodeWithStats(
 
   const { files: collected, truncated } = collectCodeFiles(rootAbs, maxFiles, maxFileBytes);
   // Split by who can parse them: the compiler API only understands the TS/JS
-  // family, so Swift/Kotlin/Python go to the line scanner instead of being
-  // handed to `ts.createProgram` (which would silently produce nothing).
+  // family, so the other languages have readers of their own.
   // An import may only point at a file the walk collected: it skips links, oversize, .d.ts and files past the limit.
   const collectedRel = new Set(collected.map((f) => relative(rootAbs, f)));
   const rustFiles = collected.filter((f) => extname(f) === ".rs");
+  const typedFiles = collected.filter((f) => TYPED_EXTS.has(extname(f).toLowerCase()));
   const lineFiles = collected.filter((f) => lineScannedLanguage(f) !== null);
   const files = collected.filter((f) => CODE_EXTS.has(extname(f)));
   const nodes: CGNode[] = [];
@@ -153,7 +155,7 @@ export async function scanCodeWithStats(
     }
   }
 
-  // ---- Line-scanned languages (Swift / Kotlin / Python) -------------------
+  // ---- Python -------------------------------------------------------------
   // Read once up front: a file that cannot be read gets no node, so an import of it must not resolve to one.
   const lineScanned = lineFiles.flatMap((file) => {
     const structure = scanFileByLines(file);
@@ -184,7 +186,7 @@ export async function scanCodeWithStats(
     }
     for (const module of structure.imports) {
       // A Python import of a module in the scanned tree points at that file, so import cycles and unused files are
-      // visible in the graph. Anything else (the standard library, packages, Swift/Kotlin modules) is a name, not a
+      // visible in the graph. Anything else (the standard library, packages) is a name, not a
       // path: the edge points at a synthetic module node, the same shape an unresolved TS/JS import takes.
       const local = structure.language === "python" ? python.module(rel, module) : null;
       if (local) {
@@ -213,6 +215,7 @@ export async function scanCodeWithStats(
   }
 
   addRust(rootAbs, rustFiles, includeCalls, pushNode, addEdge, hasNode);
+  addTyped(rootAbs, typedFiles, includeCalls, pushNode, addEdge, hasNode);
 
   return {
     graph: { nodes, edges, layers: [], tour: [] },
@@ -275,6 +278,42 @@ function addRust(rootAbs: string, files: readonly string[], includeCalls: boolea
       const to = hasNode(from) ? symbolOf(call.path) : null;
       if (to) addEdge(from, to, "calls", "INFERRED");
     }
+  }
+}
+
+function addTyped(rootAbs: string, files: readonly string[], includeCalls: boolean, pushNode: PushNode, addEdge: AddEdge, hasNode: (id: string) => boolean): void {
+  const read = new Map<string, TypedFile>();
+  for (const file of files) {
+    const rel = relative(rootAbs, file);
+    const facts = readTypedFile(file, rel);
+    if (!facts) continue;
+    read.set(rel, facts);
+    const { language } = facts;
+    const fileId = `file:${rel}`;
+    pushNode({ id: fileId, title: rel.split("/").pop() ?? rel, kind: "file", metadata: { source_file: rel, path: rel, language, loc: String(facts.loc) } });
+    const add = (full: string, owner: string | null, kind: CGNodeKind, symbolKind: string, line: number): void => {
+      const id = `symbol:${rel}#${full}`;
+      if (!pushNode({ id, title: full, kind, metadata: { source_file: rel, path: rel, symbolKind, line: `L${line}` } })) return;
+      const ownerId = `symbol:${rel}#${owner}`;
+      addEdge(owner && hasNode(ownerId) ? ownerId : fileId, id, "contains", "EXTRACTED");
+    };
+    // Types before their extensions, and both before the functions that hang off them.
+    const types = [...facts.types].sort((a, b) => Number(a.kind === "extension") - Number(b.kind === "extension"));
+    for (const t of types) {
+      add(t.full, t.full.includes(".") ? t.full.slice(0, t.full.lastIndexOf(".")) : null, ["protocol", "interface", "extension", "typealias"].includes(t.kind) ? "symbol" : "classType", t.kind, t.line);
+    }
+    for (const f of facts.funcs) add(f.full, f.owner, f.owner ? "symbol" : "function", f.owner ? "method" : "function", f.line);
+    for (const module of facts.imports) {
+      pushNode({ id: `module:${module}`, title: module, kind: "other", metadata: { module, language } });
+      addEdge(fileId, `module:${module}`, "imports", "EXTRACTED");
+    }
+  }
+  if (!includeCalls || read.size === 0) return;
+  const resolver = new TypedResolver(rootAbs, read);
+  for (const [rel, { calls }] of read) for (const { from, ref } of calls) {
+    const fromId = `symbol:${rel}#${from}`;
+    const to = hasNode(fromId) ? resolver.symbol(ref) : null;
+    if (to && hasNode(to)) addEdge(fromId, to, "calls", "INFERRED");
   }
 }
 
@@ -365,7 +404,7 @@ function collectCodeFiles(
         if (!own.enter(full)) continue;
         walk(full);
         own.leave(full);
-      } else if (st.isFile() && (CODE_EXTS.has(extname(full)) || LINE_SCANNED_EXTS.has(extname(full).toLowerCase()) || name.endsWith(".rs"))
+      } else if (st.isFile() && (CODE_EXTS.has(extname(full)) || LINE_SCANNED_EXTS.has(extname(full).toLowerCase()) || TYPED_EXTS.has(extname(full).toLowerCase()) || name.endsWith(".rs"))
                && st.size <= maxFileBytes && !name.endsWith(".d.ts") && own.has(full)) {
         if (out.length >= maxFiles) {
           truncated = true;
