@@ -48,6 +48,14 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm install
       - run: npm test
+      # --stat keeps the minified 3.5 MB diff out of the log.
+      - name: bin/graph-kit.js is a fresh build of typescript/src
+        run: |
+          npm run bundle
+          if ! git diff --stat --exit-code -- ../bin/graph-kit.js; then
+            echo "::error::bin/graph-kit.js is out of date: run 'cd typescript && npm run bundle' and commit it"
+            exit 1
+          fi
 
   schema:
     name: Schema conformance (fixtures)

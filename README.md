@@ -132,7 +132,8 @@ node dist/src/cli.js validate ../schema/fixtures/sample.json
 `bin/graph-kit.js` at the repository root is a single-file, minified CLI bundle with no
 dependencies to install. `graph-engine.json` points at it, so the repository works as a
 graph-engine plugin from a fresh clone. Rebuild it after any `typescript/src` change with
-`cd typescript && npm run bundle`. The npm package ships only `dist/`, not that bundle.
+`cd typescript && npm run bundle`; CI fails when it is out of date. The npm package ships only
+`dist/`, not that bundle.
 
 Requirements: Node >= 18 (`engines`); CI tests Node 18 and 20.
 
